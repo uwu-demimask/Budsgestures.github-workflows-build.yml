@@ -1,0 +1,439 @@
+name: Build APK
+on:
+  workflow_dispatch:
+  push:
+    branches: ['**']
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Write project files
+        run: |
+          mkdir -p app app/src/main app/src/main/java/com/budsgestures/app app/src/main/res/drawable app/src/main/res/mipmap-anydpi-v26 app/src/main/res/values
+          cat > app/build.gradle.kts <<'END_OF_FILE'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.budsgestures.app"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.budsgestures.app"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          END_OF_FILE
+          cat > app/src/main/AndroidManifest.xml <<'END_OF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <application
+                  android:allowBackup="false"
+                  android:icon="@mipmap/ic_launcher"
+                  android:label="Buds Gestures"
+                  android:theme="@android:style/Theme.Material.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <activity android:name=".PrivateActivity" android:exported="false" android:excludeFromRecents="true" />
+              </application>
+          </manifest>
+          END_OF_FILE
+          cat > app/src/main/java/com/budsgestures/app/MainActivity.kt <<'END_OF_FILE'
+          package com.budsgestures.app
+
+          import android.app.Activity
+          import android.app.AlertDialog
+          import android.content.Context
+          import android.content.Intent
+          import android.os.Bundle
+          import android.text.InputType
+          import android.view.Gravity
+          import android.view.View
+          import android.view.WindowManager
+          import android.widget.AdapterView
+          import android.widget.ArrayAdapter
+          import android.widget.Button
+          import android.widget.EditText
+          import android.widget.LinearLayout
+          import android.widget.ScrollView
+          import android.widget.Spinner
+          import android.widget.TextView
+          import android.widget.Toast
+          import java.security.MessageDigest
+
+          class MainActivity : Activity() {
+              private val gestures = listOf("Single tap", "Double tap", "Triple tap", "Long press")
+              private val actions = listOf(
+                  "Play / Pause", "Next track", "Previous track",
+                  "Volume up", "Volume down", "Voice assistant", "Do nothing"
+              )
+              private val defaults = listOf(0, 1, 2, 5)
+              private val prefs by lazy { getSharedPreferences("buds", Context.MODE_PRIVATE) }
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+                  val d = resources.displayMetrics.density
+                  fun px(v: Int) = (v * d).toInt()
+
+                  val col = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(px(20), px(48), px(20), px(24))
+                  }
+
+                  // Secret entrance: long-press the logo
+                  col.addView(TextView(this).apply {
+                      text = "ЁЯОз"
+                      textSize = 56f
+                      gravity = Gravity.CENTER
+                      setOnLongClickListener { askPin(); true }
+                  })
+                  col.addView(TextView(this).apply {
+                      text = "Earbuds Gestures"
+                      textSize = 24f
+                      gravity = Gravity.CENTER
+                  })
+                  col.addView(TextView(this).apply {
+                      text = "Choose what each gesture does"
+                      textSize = 14f
+                      alpha = 0.6f
+                      gravity = Gravity.CENTER
+                      setPadding(0, px(4), 0, px(12))
+                  })
+
+                  gestures.forEachIndexed { i, g ->
+                      col.addView(TextView(this).apply {
+                          text = g
+                          textSize = 16f
+                          setPadding(0, px(18), 0, 0)
+                      })
+                      col.addView(Spinner(this).apply {
+                          adapter = ArrayAdapter(
+                              this@MainActivity,
+                              android.R.layout.simple_spinner_dropdown_item,
+                              actions
+                          )
+                          setSelection(prefs.getInt("g$i", defaults[i]))
+                          onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                              override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                                  prefs.edit().putInt("g$i", pos).apply()
+                              }
+                              override fun onNothingSelected(p: AdapterView<*>?) {}
+                          }
+                      })
+                  }
+
+                  col.addView(Button(this).apply {
+                      text = "Save gestures"
+                      setOnClickListener {
+                          Toast.makeText(this@MainActivity, "Gestures saved", Toast.LENGTH_SHORT).show()
+                      }
+                  })
+
+                  setContentView(ScrollView(this).apply { addView(col) })
+              }
+
+              private fun sha(s: String): String =
+                  MessageDigest.getInstance("SHA-256")
+                      .digest(("buds-salt-$s").toByteArray())
+                      .joinToString("") { "%02x".format(it) }
+
+              private fun askPin() {
+                  val saved = prefs.getString("pin", null)
+                  val input = EditText(this).apply {
+                      inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+                      hint = if (saved == null) "New PIN (4+ digits)" else "PIN"
+                  }
+                  AlertDialog.Builder(this)
+                      .setTitle(if (saved == null) "Set a PIN" else "Enter code")
+                      .setView(input)
+                      .setPositiveButton("OK") { _, _ ->
+                          val v = input.text.toString()
+                          if (saved == null) {
+                              if (v.length >= 4) {
+                                  prefs.edit().putString("pin", sha(v)).apply()
+                                  openPrivate()
+                              }
+                          } else if (sha(v) == saved) {
+                              openPrivate()
+                          }
+                      }
+                      .setNegativeButton("Cancel", null)
+                      .show()
+              }
+
+              private fun openPrivate() {
+                  startActivity(Intent(this, PrivateActivity::class.java))
+              }
+          }
+          END_OF_FILE
+          cat > app/src/main/java/com/budsgestures/app/PrivateActivity.kt <<'END_OF_FILE'
+          package com.budsgestures.app
+
+          import android.annotation.SuppressLint
+          import android.app.Activity
+          import android.app.AlertDialog
+          import android.content.Context
+          import android.content.Intent
+          import android.graphics.Color
+          import android.net.Uri
+          import android.os.Bundle
+          import android.text.InputType
+          import android.view.ViewGroup
+          import android.view.WindowManager
+          import android.webkit.CookieManager
+          import android.webkit.ValueCallback
+          import android.webkit.WebChromeClient
+          import android.webkit.WebView
+          import android.webkit.WebViewClient
+          import android.widget.Button
+          import android.widget.EditText
+          import android.widget.LinearLayout
+          import java.security.MessageDigest
+
+          // Tweaks injected into instagram.com: hide Reels, dark mode, cleaner feed, hide + lock DMs
+          private val INJECT = """
+          (function(){
+            if(window.__bgInit){window.__bgApply();return}
+            window.__bgInit=true;
+            var st=document.createElement('style');
+            (document.head||document.documentElement).appendChild(st);
+            function css(){
+              var c='a[href^="/reels"]{display:none!important}'
+                +'article:has(a[href*="/reel/"]){display:none!important}'
+                +'article{border-radius:0!important;margin-left:0!important;margin-right:0!important}'
+                +'main{max-width:100vw!important}';
+              if(!window.__dmOK)c+='a[href^="/direct/"]{display:none!important}';
+              st.textContent=c;
+            }
+            function light(){
+              var el=document.body||document.documentElement;
+              var m=getComputedStyle(el).backgroundColor.match(/[\d.]+/g);
+              if(!m)return false;
+              if(m.length>3&&+m[3]===0)return false;
+              return (0.299*m[0]+0.587*m[1]+0.114*m[2])>140;
+            }
+            function dark(){
+              var h=document.documentElement;
+              if(h.getAttribute('data-bg-inv'))return;
+              if(light()){
+                h.setAttribute('data-bg-inv','1');
+                var s=document.createElement('style');
+                s.textContent='html{filter:invert(1) hue-rotate(180deg)}img,video,canvas,picture{filter:invert(1) hue-rotate(180deg)}';
+                (document.head||h).appendChild(s);
+              }
+            }
+            function guard(){
+              var p=location.pathname;
+              if(p.indexOf('/reels')===0||(!window.__dmOK&&p.indexOf('/direct')===0))location.replace('/');
+            }
+            window.__bgApply=function(){css();guard()};
+            window.__bgApply();dark();
+            setInterval(function(){css();dark();guard()},800);
+          })();
+          """
+
+          class PrivateActivity : Activity() {
+              private lateinit var web: WebView
+              private var chooserCb: ValueCallback<Array<Uri>>? = null
+              private var chooserOpen = false
+              private var dmOk = false
+              private val prefs by lazy { getSharedPreferences("buds", Context.MODE_PRIVATE) }
+              private val home = "https://www.instagram.com/?theme=dark"
+
+              private fun sha(s: String): String =
+                  MessageDigest.getInstance("SHA-256")
+                      .digest(("buds-salt-$s").toByteArray())
+                      .joinToString("") { "%02x".format(it) }
+
+              @SuppressLint("SetJavaScriptEnabled")
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+
+                  web = WebView(this).apply {
+                      setBackgroundColor(Color.BLACK)
+                      settings.javaScriptEnabled = true
+                      settings.domStorageEnabled = true
+                      webViewClient = object : WebViewClient() {
+                          override fun onPageFinished(view: WebView?, url: String?) {
+                              view?.evaluateJavascript("window.__dmOK=$dmOk;$INJECT", null)
+                          }
+                      }
+                      webChromeClient = object : WebChromeClient() {
+                          override fun onShowFileChooser(
+                              webView: WebView?,
+                              filePathCallback: ValueCallback<Array<Uri>>?,
+                              fileChooserParams: FileChooserParams?
+                          ): Boolean {
+                              chooserCb?.onReceiveValue(null)
+                              chooserCb = filePathCallback
+                              chooserOpen = true
+                              return try {
+                                  startActivityForResult(fileChooserParams!!.createIntent(), 1)
+                                  true
+                              } catch (e: Exception) {
+                                  chooserCb = null
+                                  chooserOpen = false
+                                  false
+                              }
+                          }
+                      }
+                  }
+                  CookieManager.getInstance().setAcceptCookie(true)
+                  CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
+
+                  val bar = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      addView(Button(this@PrivateActivity).apply {
+                          text = "Sites"
+                          setOnClickListener { showSites() }
+                      })
+                      addView(Button(this@PrivateActivity).apply {
+                          text = "DMs ЁЯФТ"
+                          setOnClickListener { toggleDm(this) }
+                      })
+                      addView(Button(this@PrivateActivity).apply {
+                          text = "Lock"
+                          setOnClickListener { finish() }
+                      })
+                  }
+
+                  val root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      addView(bar)
+                      addView(web, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+                  }
+                  setContentView(root)
+                  web.loadUrl(home)
+              }
+
+              // DMs are hidden and blocked until the PIN is entered; leaving the app locks them again
+              private fun toggleDm(btn: Button) {
+                  if (dmOk) {
+                      dmOk = false
+                      btn.text = "DMs ЁЯФТ"
+                      web.evaluateJavascript("window.__dmOK=false;window.__bgApply&&window.__bgApply()", null)
+                      web.loadUrl(home)
+                      return
+                  }
+                  val input = EditText(this).apply {
+                      inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+                      hint = "PIN"
+                  }
+                  AlertDialog.Builder(this)
+                      .setTitle("Unlock DMs")
+                      .setView(input)
+                      .setPositiveButton("OK") { _, _ ->
+                          if (sha(input.text.toString()) == prefs.getString("pin", null)) {
+                              dmOk = true
+                              btn.text = "DMs ЁЯФУ"
+                              web.evaluateJavascript("window.__dmOK=true;window.__bgApply&&window.__bgApply()", null)
+                              web.loadUrl("https://www.instagram.com/direct/inbox/")
+                          }
+                      }
+                      .setNegativeButton("Cancel", null)
+                      .show()
+              }
+
+              private fun sites(): MutableList<String> =
+                  (prefs.getString("sites", "") ?: "").split("\n").filter { it.isNotBlank() }.toMutableList()
+
+              private fun showSites() {
+                  val list = sites()
+                  val names = (listOf("Instagram") + list + "я╝Л Add site").toTypedArray()
+                  AlertDialog.Builder(this).setItems(names) { _, i ->
+                      when {
+                          i == 0 -> web.loadUrl(home)
+                          i == names.size - 1 -> addSite()
+                          else -> web.loadUrl(list[i - 1])
+                      }
+                  }.show()
+              }
+
+              private fun addSite() {
+                  val input = EditText(this).apply {
+                      hint = "example.com"
+                      inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+                  }
+                  AlertDialog.Builder(this)
+                      .setTitle("Add site")
+                      .setView(input)
+                      .setPositiveButton("Add") { _, _ ->
+                          var u = input.text.toString().trim()
+                          if (u.isNotEmpty()) {
+                              if (!u.startsWith("http")) u = "https://$u"
+                              prefs.edit().putString("sites", (sites() + u).joinToString("\n")).apply()
+                              web.loadUrl(u)
+                          }
+                      }
+                      .setNegativeButton("Cancel", null)
+                      .show()
+              }
+
+              @Deprecated("Deprecated in Java")
+              override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+                  chooserOpen = false
+                  chooserCb?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(resultCode, data))
+                  chooserCb = null
+              }
+
+              @Deprecated("Deprecated in Java")
+              override fun onBackPressed() {
+                  if (web.canGoBack()) web.goBack() else finish()
+              }
+
+              // Leaving the app locks it: reopening shows the cover screen again
+              override fun onStop() {
+                  super.onStop()
+                  if (!chooserOpen) finish()
+              }
+
+              override fun onDestroy() {
+                  web.destroy()
+                  super.onDestroy()
+              }
+          }
+          END_OF_FILE
+          cat > app/src/main/res/drawable/ic_fg.xml <<'END_OF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp"
+              android:viewportWidth="108" android:viewportHeight="108">
+              <path android:fillColor="#FFFFFF" android:pathData="M48,30 a14,14 0 1,0 0.01,0 z" />
+              <path android:fillColor="#FFFFFF" android:pathData="M54,48 h8 v26 a4,4 0 0,1 -8,0 z" />
+          </vector>
+          END_OF_FILE
+          cat > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'END_OF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/ic_bg" />
+              <foreground android:drawable="@drawable/ic_fg" />
+          </adaptive-icon>
+          END_OF_FILE
+          cat > app/src/main/res/values/colors.xml <<'END_OF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="ic_bg">#1F6FEB</color>
+          </resources>
+          END_OF_FILE
+          cat > build.gradle.kts <<'END_OF_FILE'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.and
